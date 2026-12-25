@@ -27,14 +27,16 @@ input{background:#f4e3b5;color:#222}
 #pad{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px}
 #pad button{padding:20px 4px}
 #status,#info,#news{padding:5px}
+#phone #board{width:100%;height:auto;max-width:none;max-height:none;margin-top:8px}
 </style>
 </head>
 <body>
 
 <div id="home" class="hide">
   <h1>☠ PLUNDER TIDE ☠</h1>
-  <p>Open this on the computer driving the projector.</p>
+  <p>Party: host on the projector computer.</p>
   <button id="hostBtn">Host a game</button>
+  <button id="soloBtn">Solo voyage</button>
 </div>
 
 <div id="host" class="hide">
@@ -72,6 +74,7 @@ input{background:#f4e3b5;color:#222}
     <button data-a="end">⏭ End turn</button>
   </div>
   <div id="news"></div>
+  <button id="again" class="hide">Sail again</button>
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
@@ -88,7 +91,7 @@ const rand = n => Math.floor(Math.random() * n);
 const isLand = (map, x, y) => x < 0 || y < 0 || x >= N || y >= N || map[y][x] === 1;
 
 /* ---------- HOST ---------- */
-let G, conns = new Map();
+let G, conns = new Map(), solo = false, botTimer;
 
 function makeMap() {
   for (;;) {
@@ -167,27 +170,31 @@ function sail(s) {
   }
 }
 
-function fire(s) {
-  G.ap--; G.fired = true;
-  const [dx, dy] = DIRS[s.dir];
+// first ship in cannon range along a heading
+function target(s, dir) {
+  const [dx, dy] = DIRS[dir];
   for (let r = 1; r <= 3; r++) {
     const t = {x: s.x + dx*r, y: s.y + dy*r};
-    if (isLand(G.map, t.x, t.y)) break;
+    if (isLand(G.map, t.x, t.y)) return;
     const v = G.ships.find(o => same(o, t));
-    if (!v) continue;
-    v.hp--;
-    if (v.hold) { v.hold--; s.hold++; say(`💥 ${s.name} hit ${v.name} and stole a chest`); }
-    else say(`💥 ${s.name} hit ${v.name}`);
-    if (v.hp <= 0) {
-      say(`🌊 ${v.name} was sunk, limping home`);
-      v.hp = 3;
-      // if someone is parked on their port, they stay put
-      if (!G.ships.some(o => o !== v && same(o, v.home))) Object.assign(v, v.home);
-      for (; v.hold; v.hold--) dropChest();
-    }
-    return;
+    if (v) return v;
   }
-  say(`💨 ${s.name} fired and hit nothing`);
+}
+
+function fire(s) {
+  G.ap--; G.fired = true;
+  const v = target(s, s.dir);
+  if (!v) return say(`💨 ${s.name} fired and hit nothing`);
+  v.hp--;
+  if (v.hold) { v.hold--; s.hold++; say(`💥 ${s.name} hit ${v.name} and stole a chest`); }
+  else say(`💥 ${s.name} hit ${v.name}`);
+  if (v.hp <= 0) {
+    say(`🌊 ${v.name} was sunk, limping home`);
+    v.hp = 3;
+    // if someone is parked on their port, they stay put
+    if (!G.ships.some(o => o !== v && same(o, v.home))) Object.assign(v, v.home);
+    for (; v.hold; v.hold--) dropChest();
+  }
 }
 
 function update() {
@@ -205,6 +212,12 @@ function update() {
   $('log').replaceChildren(...G.log.map(t => Object.assign(document.createElement('div'), {textContent: t})));
   $('start').disabled = G.started || !G.ships.length;
   conns.forEach((i, c) => send(c, i));
+  if (solo) {
+    render(G, 0);
+    $('again').classList.toggle('hide', !G.winner);
+    clearTimeout(botTimer);
+    if (!G.winner && G.turn) botTimer = setTimeout(bot, 700);
+  }
 }
 
 const send = (c, i) => { if (c.open && G.ships[i]) c.send({you: i, G}); };
@@ -262,6 +275,41 @@ function host() {
   $('skip').onclick = () => { if (G.started) { nextTurn(); update(); } };
   $('reset').onclick = () => { if (confirm('Start a new map?')) newGame(G.ships.map(s => s.name)); };
   onbeforeunload = e => e.preventDefault();
+}
+
+/* ---------- SOLO ---------- */
+// direction of the first step on the shortest route to any goal
+function route(from, goals) {
+  const todo = [{...from}], seen = new Set([from.x + ',' + from.y]);
+  for (const p of todo) {
+    for (let d = 0; d < 4; d++) {
+      const t = {x: p.x + DIRS[d][0], y: p.y + DIRS[d][1], first: p.first ?? d}, k = t.x + ',' + t.y;
+      if (seen.has(k) || isLand(G.map, t.x, t.y) || G.ships.some(o => same(o, t))) continue;
+      if (goals.some(c => same(c, t))) return t.first;
+      seen.add(k); todo.push(t);
+    }
+  }
+}
+
+function bot() {
+  const i = G.turn, s = G.ships[i];
+  const shot = G.fired ? -1 : [0,1,2,3].findIndex(d => target(s, d));
+  if (shot >= 0) { s.dir = shot; return act(i, 'fire'); }
+  const goHome = s.hold >= 2 || s.hp === 1 || s.gold + s.hold >= GOAL;
+  let d = route(s, goHome ? [s.home] : G.chests);
+  if (d === undefined) d = rand(4);
+  const [dx, dy] = DIRS[d], t = {x: s.x + dx, y: s.y + dy};
+  if (isLand(G.map, t.x, t.y) || G.ships.some(o => same(o, t))) return act(i, 'end');
+  s.dir = d; act(i, 'sail');
+}
+
+function startSolo() {
+  solo = true;
+  $('home').classList.add('hide'); show('phone');
+  $('phone').append($('board'));
+  document.querySelectorAll('#pad button').forEach(b => b.onclick = () => act(0, b.dataset.a));
+  const go = () => { newGame(['Captain', 'Blackbeard', 'Red Anne']); G.started = true; update(); };
+  $('again').onclick = go; go();
 }
 
 /* ---------- PHONE ---------- */
@@ -373,7 +421,7 @@ function drawView(G, me) {
 /* ---------- BOOT ---------- */
 const room = new URLSearchParams(location.search).get('room');
 if (room) phone(room.toUpperCase());
-else { show('home'); $('hostBtn').onclick = host; }
+else { show('home'); $('hostBtn').onclick = host; $('soloBtn').onclick = startSolo; }
 </script>
 </body>
 </html>
