@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Plunder Tide</title>
+<style>
+*{box-sizing:border-box;margin:0}
+body{font-family:Georgia,serif;background:#0b1d2a;color:#f4e3b5;min-height:100vh}
+h1{color:#ffcc4d;letter-spacing:2px}
+button,input{font:inherit;border-radius:10px;border:2px solid #c9952f;padding:12px}
+button{background:#5a3217;color:#ffe9b0;font-weight:bold;cursor:pointer;touch-action:manipulation}
+button:disabled{opacity:.35}
+input{background:#f4e3b5;color:#222}
+.hide{display:none!important}
+#home,#join{display:flex;flex-direction:column;align-items:center;gap:14px;padding:40px 16px;text-align:center}
+#host{display:flex;gap:2vw;padding:2vh 2vw;height:100vh}
+#board{height:96vh;width:96vh;max-width:66vw;max-height:66vw}
+#side{flex:1;display:flex;flex-direction:column;gap:1.4vh;font-size:2.2vh;min-width:0}
+#qr{background:#fff;padding:8px;align-self:flex-start}
+#code{font-size:5vh;letter-spacing:6px;color:#ffcc4d}
+.crew{display:flex;justify-content:space-between;padding:4px 10px;border-left:10px solid;background:#ffffff10}
+.crew.turn{background:#ffcc4d40}
+#log{opacity:.8;overflow:hidden;flex:1}
+#phone{max-width:520px;margin:auto;padding:8px;text-align:center}
+#view{width:100%;aspect-ratio:4/3;border:3px solid #c9952f;border-radius:10px;display:block}
+#pad{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-top:8px}
+#pad button{padding:20px 4px}
+#status,#info,#news{padding:5px}
+</style>
+</head>
+<body>
+
+<div id="home" class="hide">
+  <h1>☠ PLUNDER TIDE ☠</h1>
+  <p>Open this on the computer driving the projector.</p>
+  <button id="hostBtn">Host a game</button>
+</div>
+
+<div id="host" class="hide">
+  <canvas id="board" width="910" height="910"></canvas>
+  <div id="side">
+    <h1>PLUNDER TIDE</h1>
+    <div id="qr"></div>
+    <div>Scan to board. Code <span id="code"></span></div>
+    <b id="banner"></b>
+    <div id="crews"></div>
+    <div><button id="start">Start</button> <button id="skip">Skip turn</button> <button id="reset">New map</button></div>
+    <small>First to bank 5 gold wins. Grab chests, sail back to your flag. 3 moves per turn, turning is free. Cannons reach 3 squares.</small>
+    <div id="log"></div>
+  </div>
+</div>
+
+<div id="join" class="hide">
+  <h1>☠ PLUNDER TIDE ☠</h1>
+  <p>Name your crew. Teammates type the same name to share a ship.</p>
+  <input id="name" maxlength="14" placeholder="Crew name">
+  <button id="joinBtn">Come aboard</button>
+  <p id="joinMsg"></p>
+</div>
+
+<div id="phone" class="hide">
+  <div id="status"></div>
+  <canvas id="view" width="400" height="300"></canvas>
+  <div id="info"></div>
+  <div id="pad">
+    <button data-a="left">⟲ Port</button>
+    <button data-a="sail">▲ Sail</button>
+    <button data-a="right">Starboard ⟳</button>
+    <button data-a="fire">💥 Fire</button>
+    <span></span>
+    <button data-a="end">⏭ End turn</button>
+  </div>
+  <div id="news"></div>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+<script>
+const N = 13, GOAL = 5, CHESTS = 6, AP = 3, PREFIX = 'plundertide-';
+const DIRS = [[0,-1],[1,0],[0,1],[-1,0]], NAMES = ['North','East','South','West'];
+const COLORS = ['#e6463c','#3c8ce6','#43b75a','#f2c230','#a65ad6','#ff8a2a','#29c3c3','#f06fae'];
+const PORTS = [[0,0],[12,12],[12,0],[0,12],[6,0],[6,12],[0,6],[12,6]];
+const $ = id => document.getElementById(id);
+const show = id => $(id).classList.remove('hide');
+const same = (a, b) => a.x === b.x && a.y === b.y;
+const rand = n => Math.floor(Math.random() * n);
+const isLand = (map, x, y) => x < 0 || y < 0 || x >= N || y >= N || map[y][x] === 1;
+
+/* ---------- HOST ---------- */
+let G, conns = new Map();
+
+function makeMap() {
+  for (;;) {
+    const map = Array.from({length: N}, () => Array(N).fill(0));
+    for (let i = 0; i < 26; i++) {
+      const x = rand(N), y = rand(N);
+      if (!PORTS.some(([px, py]) => Math.abs(px - x) + Math.abs(py - y) < 2)) map[y][x] = 1;
+    }
+    // every water square must be reachable
+    const seen = new Set(['0,0']), todo = [[0,0]];
+    while (todo.length) {
+      const [x, y] = todo.pop();
+      for (const [dx, dy] of DIRS) {
+        const k = (x+dx) + ',' + (y+dy);
+        if (!isLand(map, x+dx, y+dy) && !seen.has(k)) { seen.add(k); todo.push([x+dx, y+dy]); }
+      }
+    }
+    if (seen.size === map.flat().filter(c => !c).length) return map;
+  }
+}
+
+function newGame(crews = []) {
+  G = {map: makeMap(), ships: [], chests: [], turn: 0, ap: AP, fired: false, started: false, winner: null, log: []};
+  crews.forEach(addShip);
+  while (G.chests.length < CHESTS) dropChest();
+  update();
+}
+
+function addShip(name) {
+  const [x, y] = PORTS[G.ships.length];
+  const ship = {name, x, y, home: {x, y}, dir: y === 0 ? 2 : y === N-1 ? 0 : x === 0 ? 1 : 3, hp: 3, hold: 0, gold: 0};
+  G.ships.push(ship);
+  G.chests = G.chests.filter(c => !same(c, ship));
+}
+
+function dropChest() {
+  for (;;) {
+    const c = {x: 1 + rand(N-2), y: 1 + rand(N-2)};
+    if (!G.map[c.y][c.x] && !G.chests.some(o => same(o, c)) && !G.ships.some(s => same(s, c))) return G.chests.push(c);
+  }
+}
+
+const say = t => { G.log.unshift(t); G.log.length = Math.min(G.log.length, 8); };
+
+function nextTurn() {
+  if (!G.ships.length) return;
+  G.turn = (G.turn + 1) % G.ships.length;
+  G.ap = AP; G.fired = false;
+}
+
+function act(i, a) {
+  const s = G.ships[i];
+  if (!G.started || G.winner || i !== G.turn) return;
+  if (a === 'left') s.dir = (s.dir + 3) % 4;
+  else if (a === 'right') s.dir = (s.dir + 1) % 4;
+  else if (a === 'end') nextTurn();
+  else if (a === 'sail') sail(s);
+  else if (a === 'fire' && !G.fired) fire(s);
+  if (G.ap <= 0 && !G.winner) nextTurn();
+  update();
+}
+
+function sail(s) {
+  const [dx, dy] = DIRS[s.dir], t = {x: s.x + dx, y: s.y + dy};
+  if (isLand(G.map, t.x, t.y) || G.ships.some(o => same(o, t))) return;
+  Object.assign(s, t); G.ap--;
+  const c = G.chests.findIndex(c => same(c, s));
+  if (c >= 0) {
+    G.chests.splice(c, 1); s.hold++; say(`💰 ${s.name} hauled up a chest`);
+    dropChest();
+  }
+  if (same(s, s.home)) {
+    s.hp = 3;
+    if (s.hold) { s.gold += s.hold; say(`⚓ ${s.name} banked ${s.hold} gold`); s.hold = 0; }
+    if (s.gold >= GOAL) { G.winner = s.name; say(`🏴‍☠️ ${s.name} rules the seas!`); }
+  }
+}
+
+function fire(s) {
+  G.ap--; G.fired = true;
+  const [dx, dy] = DIRS[s.dir];
+  for (let r = 1; r <= 3; r++) {
+    const t = {x: s.x + dx*r, y: s.y + dy*r};
+    if (isLand(G.map, t.x, t.y)) break;
+    const v = G.ships.find(o => same(o, t));
+    if (!v) continue;
+    v.hp--;
+    if (v.hold) { v.hold--; s.hold++; say(`💥 ${s.name} hit ${v.name} and stole a chest`); }
+    else say(`💥 ${s.name} hit ${v.name}`);
+    if (v.hp <= 0) {
+      say(`🌊 ${v.name} was sunk, limping home`);
+      v.hp = 3;
+      // if someone is parked on their port, they stay put
+      if (!G.ships.some(o => o !== v && same(o, v.home))) Object.assign(v, v.home);
+      for (; v.hold; v.hold--) dropChest();
+    }
+    return;
+  }
+  say(`💨 ${s.name} fired and hit nothing`);
+}
+
+function update() {
+  drawBoard();
+  const cur = G.ships[G.turn];
+  $('banner').textContent = G.winner ? `${G.winner} WINS!` : !G.started ? 'Waiting for crews…' : `Turn: ${cur.name}, moves left: ${G.ap}`;
+  $('crews').replaceChildren(...G.ships.map((s, i) => {
+    const d = document.createElement('div');
+    d.className = 'crew' + (G.started && i === G.turn ? ' turn' : '');
+    d.style.borderColor = COLORS[i];
+    const a = document.createElement('span'), b = document.createElement('span');
+    a.textContent = s.name; b.textContent = `🪙${s.gold} 📦${s.hold} ${'❤'.repeat(s.hp)}`;
+    d.append(a, b); return d;
+  }));
+  $('log').replaceChildren(...G.log.map(t => Object.assign(document.createElement('div'), {textContent: t})));
+  $('start').disabled = G.started || !G.ships.length;
+  conns.forEach((i, c) => send(c, i));
+}
+
+const send = (c, i) => { if (c.open && G.ships[i]) c.send({you: i, G}); };
+
+function drawBoard() {
+  const g = $('board').getContext('2d'), T = 70;
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    g.fillStyle = (x+y) % 2 ? '#14577a' : '#17628a'; g.fillRect(x*T, y*T, T, T);
+    if (G.map[y][x]) {
+      g.fillStyle = '#d9b877'; g.beginPath(); g.arc(x*T+35, y*T+35, 33, 0, 7); g.fill();
+      g.font = '38px serif'; g.fillText('🌴', x*T+35, y*T+37);
+    }
+  }
+  g.lineWidth = 4;
+  G.ships.forEach((s, i) => { g.strokeStyle = COLORS[i]; g.strokeRect(s.home.x*T+4, s.home.y*T+4, T-8, T-8); });
+  g.font = '40px serif';
+  G.chests.forEach(c => g.fillText('💰', c.x*T+35, c.y*T+38));
+  G.ships.forEach((s, i) => {
+    g.save(); g.translate(s.x*T+35, s.y*T+35); g.rotate(s.dir * Math.PI/2);
+    g.fillStyle = COLORS[i]; g.strokeStyle = '#fff';
+    g.beginPath(); g.moveTo(0,-31); g.lineTo(21,2); g.lineTo(15,28); g.lineTo(-15,28); g.lineTo(-21,2); g.closePath();
+    g.fill(); g.stroke(); g.restore();
+    g.fillStyle = '#fff'; g.font = 'bold 26px Georgia'; g.fillText(i+1, s.x*T+35, s.y*T+40);
+  });
+}
+
+function host() {
+  const code = Array.from({length: 4}, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[rand(24)]).join('');
+  const peer = new Peer(PREFIX + code);
+  $('home').classList.add('hide'); show('host');
+  $('code').textContent = code;
+  const url = location.href.split(/[?#]/)[0] + '?room=' + code;
+  new QRCode($('qr'), {text: url, width: 180, height: 180});
+  $('qr').title = url;
+  newGame();
+  peer.on('connection', c => {
+    c.on('data', m => {
+      if (m.join) {
+        const name = String(m.join).trim().slice(0, 14);
+        if (!name) return;
+        let i = G.ships.findIndex(s => s.name.toLowerCase() === name.toLowerCase());
+        if (i < 0) {
+          if (G.ships.length >= PORTS.length) return c.send({error: 'Fleet is full. Join an existing crew name.'});
+          i = G.ships.length; addShip(name); say(`⛵ ${name} joined`);
+        }
+        conns.set(c, i); update();
+      } else if (conns.has(c)) act(conns.get(c), m.a);
+    });
+    c.on('close', () => conns.delete(c));
+  });
+  peer.on('disconnected', () => peer.reconnect());
+  peer.on('error', e => { $('banner').textContent = 'Network error: ' + e.type; });
+  $('start').onclick = () => { G.started = true; say('⚔ The hunt begins'); update(); };
+  $('skip').onclick = () => { if (G.started) { nextTurn(); update(); } };
+  $('reset').onclick = () => { if (confirm('Start a new map?')) newGame(G.ships.map(s => s.name)); };
+  onbeforeunload = e => e.preventDefault();
+}
+
+/* ---------- PHONE ---------- */
+function phone(room) {
+  show('join');
+  let peer, conn, name = '', retry;
+  const msg = t => { $('joinMsg').textContent = t; $('news').textContent = t; };
+
+  function connect() {
+    clearTimeout(retry);
+    if (peer) peer.destroy();
+    const p = peer = new Peer();
+    const again = () => {
+      if (p !== peer) return;
+      msg('Lost the ship. Reconnecting…');
+      clearTimeout(retry); retry = setTimeout(connect, 3000);
+    };
+    p.on('open', () => {
+      conn = p.connect(PREFIX + room, {reliable: true});
+      conn.on('open', () => conn.send({join: name}));
+      conn.on('data', m => {
+        if (m.error) return msg(m.error);
+        $('join').classList.add('hide'); show('phone');
+        render(m.G, m.you);
+      });
+      conn.on('close', again);
+    });
+    p.on('error', again);
+  }
+
+  $('name').value = sessionStorage.getItem('crew') || '';
+  $('joinBtn').onclick = () => {
+    name = $('name').value.trim();
+    if (!name) return;
+    sessionStorage.setItem('crew', name);
+    msg('Rowing out…'); connect();
+  };
+  document.querySelectorAll('#pad button').forEach(b => b.onclick = () => {
+    if (conn && conn.open) conn.send({a: b.dataset.a});
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && name && !(conn && conn.open)) connect();
+  });
+}
+
+function render(G, i) {
+  const s = G.ships[i], mine = G.started && !G.winner && G.turn === i;
+  $('status').textContent = G.winner ? `${G.winner} wins!` : !G.started ? `${s.name}: waiting for the captain to start`
+    : mine ? `YOUR TURN, moves left: ${G.ap}` : `${G.ships[G.turn].name} is sailing`;
+  $('status').style.background = mine ? '#2f7d3a' : 'transparent';
+  const dx = s.home.x - s.x, dy = s.home.y - s.y;
+  const way = [dy < 0 && `${-dy} N`, dy > 0 && `${dy} S`, dx > 0 && `${dx} E`, dx < 0 && `${-dx} W`].filter(Boolean).join(', ') || 'you are in port';
+  $('info').textContent = `Facing ${NAMES[s.dir]} · 🪙${s.gold} 📦${s.hold} ${'❤'.repeat(s.hp)} · Home: ${way}`;
+  $('news').textContent = G.log[0] || '';
+  document.querySelectorAll('#pad button').forEach(b => b.disabled = !mine || (b.dataset.a === 'fire' && G.fired));
+  drawView(G, i);
+}
+
+// raycaster: the view from the deck
+function drawView(G, me) {
+  const g = $('view').getContext('2d'), W = 400, H = 300, s = G.ships[me];
+  const [fx, fy] = DIRS[s.dir], rx = -fy, ry = fx, FOV = 0.7;
+  const px = s.x + .5 - fx*.3, py = s.y + .5 - fy*.3, depth = [];
+  g.fillStyle = '#86c5e8'; g.fillRect(0, 0, W, H/2);
+  g.fillStyle = '#14577a'; g.fillRect(0, H/2, W, H/2);
+  g.strokeStyle = '#ffffff30';
+  for (let d = 1; d < 9; d++) { const y = H/2 + 130/d; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+
+  for (let col = 0; col < W; col += 2) {
+    const cam = (2*col/W - 1) * FOV, dx = fx + rx*cam, dy = fy + ry*cam;
+    let x = Math.floor(px), y = Math.floor(py), side = 0;
+    const ddx = Math.abs(1/dx), ddy = Math.abs(1/dy), sx = Math.sign(dx), sy = Math.sign(dy);
+    let tx = dx ? (dx > 0 ? x+1-px : px-x) * ddx : Infinity;
+    let ty = dy ? (dy > 0 ? y+1-py : py-y) * ddy : Infinity;
+    do {
+      if (tx < ty) { tx += ddx; x += sx; side = 0; } else { ty += ddy; y += sy; side = 1; }
+    } while (!isLand(G.map, x, y));
+    const dist = side ? ty - ddy : tx - ddx, h = Math.min(H, 220/dist);
+    const edge = x < 0 || y < 0 || x >= N || y >= N;
+    depth[col] = depth[col+1] = dist;
+    g.fillStyle = edge ? (side ? '#4a5866' : '#5b6b7a') : (side ? '#a8874f' : '#d9b877');
+    g.fillRect(col, H/2 - h/2, 2, h);
+    if (!edge) { g.fillStyle = side ? '#246b35' : '#2f8a44'; g.fillRect(col, H/2 - h/2, 2, h*.45); }
+  }
+
+  const things = [
+    ...G.chests.map(c => ({...c, icon: '💰', size: 90})),
+    ...G.ships.flatMap((o, i) => i === me ? [] : [{x: o.x, y: o.y, icon: '⛵', size: 170, color: COLORS[i], label: o.name}]),
+    {...s.home, icon: '🚩', size: 120, label: 'HOME'}
+  ].map(t => {
+    const ox = t.x + .5 - px, oy = t.y + .5 - py;
+    return {...t, z: ox*fx + oy*fy, side: ox*rx + oy*ry};
+  }).filter(t => t.z > .5).sort((a, b) => b.z - a.z);
+
+  g.textAlign = 'center'; g.textBaseline = 'alphabetic';
+  for (const t of things) {
+    const x = W/2 * (1 + t.side / t.z / FOV), size = t.size / t.z, base = H/2 + 110/t.z;
+    if (x < 0 || x >= W || depth[Math.floor(x)] < t.z) continue;
+    if (t.color) { g.fillStyle = t.color; g.beginPath(); g.ellipse(x, base, size*.6, size*.18, 0, 0, 7); g.fill(); }
+    g.fillStyle = '#000'; g.font = `${size}px serif`; g.fillText(t.icon, x, base);
+    if (t.label) { g.font = 'bold 14px Georgia'; g.fillStyle = t.color || '#fff'; g.fillText(t.label, x, base - size - 4); }
+  }
+  // bow of your ship
+  g.fillStyle = COLORS[me]; g.strokeStyle = '#3a200d'; g.lineWidth = 6;
+  g.beginPath(); g.moveTo(60, H); g.lineTo(W/2, H-55); g.lineTo(W-60, H); g.closePath(); g.fill(); g.stroke();
+  g.lineWidth = 1;
+}
+
+/* ---------- BOOT ---------- */
+const room = new URLSearchParams(location.search).get('room');
+if (room) phone(room.toUpperCase());
+else { show('home'); $('hostBtn').onclick = host; }
+</script>
+</body>
+</html>
