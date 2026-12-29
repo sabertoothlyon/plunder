@@ -1,6 +1,6 @@
 # Plunder Tide
 
-![☠ Plunder Tide ☠](assets/cover.jpg)
+![☠ Plunder Tide ☠](assets/cover.svg)
 
 
 A pirate party board game. Grab chests, sail back to your flag, first to bank five gold wins.
