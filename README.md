@@ -9,4 +9,6 @@ A pirate party board game. Grab chests, sail back to your flag, first to bank fi
 - Solo voyage or named crews — teammates type the same name to share a ship
 - 3 moves per turn, turning is free; cannons reach 3 squares
 
+- Themes: use the 🎨 Theme picker (bottom-right) — Original, Pirate, Vice Sunset, Vessel Ops, Kualoa, or Plain; your choice is remembered.
+
 Live: https://sabertoothlyon.github.io/plunder/
